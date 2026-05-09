@@ -3,3 +3,6 @@ uvicorn
 httpx
 python-jose[cryptography]
 python-multipart
+websockets
+protobuf
+grpcio-tools

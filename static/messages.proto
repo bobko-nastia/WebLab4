@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package messages;
+
+message SubscribeRequest {
+    repeated string symbols = 1;
+}
+
+message PriceUpdate {
+    string symbol = 1;
+    string price = 2;
+    int64 timestamp = 3;
+}
+
+message WsMessage {
+    oneof payload {
+        SubscribeRequest subscribe = 1;
+        PriceUpdate update = 2;
+    }
+}

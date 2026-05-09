@@ -1,20 +1,50 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Lab 3 OIDC Client</title>
+    <!-- jQuery -->
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <!-- Select2 -->
+    <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
+    <script src="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/js/select2.min.js"></script>
+    <!-- Protobuf.js -->
+    <script src="https://cdn.jsdelivr.net/npm/protobufjs@7.2.5/dist/protobuf.min.js"></script>
     <style>
-        body { font-family: sans-serif; margin: 40px; }
-        button { padding: 10px 20px; margin: 10px 0; cursor: pointer; }
-        #userInfo { margin-top: 20px; padding: 15px; border: 1px solid #ccc; display: none; background: #f9f9f9; }
-        .success { color: green; }
-        .error { color: red; }
+        body {
+            font-family: sans-serif;
+            margin: 40px;
+        }
+
+        #loginBtn, #getUserInfoBtn, #logoutBtn {
+            padding: 10px 20px;
+            margin: 10px 0;
+            cursor: pointer;
+        }
+
+        #userInfo {
+            margin-top: 20px;
+            padding: 15px;
+            border: 1px solid #ccc;
+            display: none;
+            background: #f9f9f9;
+        }
+
+        .success {
+            color: green;
+        }
+
+        .error {
+            color: red;
+        }
     </style>
 </head>
+
 <body>
     <h1>OIDC Authentication (Casdoor)</h1>
-    
+
     <div id="loginSection">
         <p>You are not logged in.</p>
         <button id="loginBtn">Login with Casdoor</button>
@@ -24,6 +54,28 @@
         <p class="success">You are logged in!</p>
         <button id="getUserInfoBtn">Get User Info (/user-info)</button>
         <button id="logoutBtn">Logout</button>
+
+        <div id="cryptoSection" style="margin-top: 20px;">
+            <h3>Crypto Real-Time Prices</h3>
+            <select id="cryptoSelect" multiple="multiple" style="width: 300px;">
+                <option value="BTCUSDT">Bitcoin (BTC)</option>
+                <option value="ETHUSDT">Ethereum (ETH)</option>
+                <option value="BNBUSDT">Binance Coin (BNB)</option>
+                <option value="SOLUSDT">Solana (SOL)</option>
+                <option value="XRPUSDT">Ripple (XRP)</option>
+                <option value="ADAUSDT">Cardano (ADA)</option>
+            </select>
+            <table id="cryptoTable" border="1" style="margin-top: 15px; border-collapse: collapse; width: 300px; text-align: left;">
+                <thead>
+                    <tr>
+                        <th style="padding: 8px;">Symbol</th>
+                        <th style="padding: 8px;">Price (USDT)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                </tbody>
+            </table>
+        </div>
     </div>
 
     <div id="userInfo"></div>
@@ -44,30 +96,125 @@
                 date.setTime(date.getTime() + (days * 24 * 60 * 60 * 1000));
                 expires = "; expires=" + date.toUTCString();
             }
-            document.cookie = name + "=" + (value || "")  + expires + "; path=/";
+            document.cookie = name + "=" + (value || "") + expires + "; path=/";
         }
 
         function getCookie(name) {
             let nameEQ = name + "=";
             let ca = document.cookie.split(';');
-            for(let i=0;i < ca.length;i++) {
+            for (let i = 0; i < ca.length; i++) {
                 let c = ca[i];
-                while (c.charAt(0)==' ') c = c.substring(1,c.length);
-                if (c.indexOf(nameEQ) == 0) return c.substring(nameEQ.length,c.length);
+                while (c.charAt(0) == ' ') c = c.substring(1, c.length);
+                if (c.indexOf(nameEQ) == 0) return c.substring(nameEQ.length, c.length);
             }
             return null;
         }
 
         function eraseCookie(name) {
-            document.cookie = name+'=; Max-Age=-99999999; path=/';
+            document.cookie = name + '=; Max-Age=-99999999; path=/';
         }
 
         // UI Logic
         const token = getCookie("access_token");
-        
+
+        let ws;
+        let WsMessage;
+        let SubscribeRequest;
+
         if (token) {
             document.getElementById("loginSection").style.display = "none";
             document.getElementById("loggedInSection").style.display = "block";
+
+            // Load Protobuf
+            protobuf.load("messages.proto", function(err, root) {
+                if (err) throw err;
+                WsMessage = root.lookupType("messages.WsMessage");
+                SubscribeRequest = root.lookupType("messages.SubscribeRequest");
+                initWebSocket();
+            });
+
+            // Initialize Select2
+            $(document).ready(function() {
+                $('#cryptoSelect').select2({
+                    placeholder: "Select cryptocurrencies"
+                });
+
+                $('#cryptoSelect').on('change', function() {
+                    const selected = $(this).val() || [];
+                    updateTableRows(selected);
+                    sendSubscription(selected);
+                });
+            });
+        }
+
+        function initWebSocket() {
+            const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${wsProtocol}//${window.location.host}/ws?token=${token}`;
+            ws = new WebSocket(wsUrl);
+            ws.binaryType = "arraybuffer";
+
+            ws.onopen = () => {
+                console.log("WebSocket connected.");
+                const selected = $('#cryptoSelect').val() || [];
+                if (selected.length > 0) {
+                    sendSubscription(selected);
+                }
+            };
+
+            ws.onmessage = (event) => {
+                if (!WsMessage) return;
+                try {
+                    const message = WsMessage.decode(new Uint8Array(event.data));
+                    if (message.update) {
+                        updatePriceInTable(message.update.symbol, message.update.price);
+                    }
+                } catch (e) {
+                    console.error("Protobuf decode error", e);
+                }
+            };
+
+            ws.onerror = (error) => {
+                console.error("WebSocket error:", error);
+            };
+
+            ws.onclose = () => {
+                console.log("WebSocket closed.");
+            };
+        }
+
+        function sendSubscription(symbols) {
+            if (ws && ws.readyState === WebSocket.OPEN && WsMessage && SubscribeRequest) {
+                const subReq = SubscribeRequest.create({ symbols: symbols });
+                const wsMsg = WsMessage.create({ subscribe: subReq });
+                const buffer = WsMessage.encode(wsMsg).finish();
+                ws.send(buffer);
+            }
+        }
+
+        function updateTableRows(symbols) {
+            const tbody = $('#cryptoTable tbody');
+            tbody.empty();
+            symbols.forEach(sym => {
+                tbody.append(`<tr id="row-${sym}"><td style="padding: 8px;">${sym}</td><td class="price" style="padding: 8px; font-weight: bold;">-</td></tr>`);
+            });
+        }
+
+        function updatePriceInTable(symbol, price) {
+            const row = $(`#row-${symbol}`);
+            if (row.length) {
+                const priceCell = row.find('.price');
+                const oldPrice = parseFloat(priceCell.text());
+                const newPrice = parseFloat(price);
+                priceCell.text(newPrice.toFixed(4));
+                
+                if (!isNaN(oldPrice)) {
+                    if (newPrice > oldPrice) {
+                        priceCell.css('color', 'green');
+                    } else if (newPrice < oldPrice) {
+                        priceCell.css('color', 'red');
+                    }
+                }
+            }
         }
 
         // 1. Handle Login Button Click (Redirect to Casdoor)
@@ -90,7 +237,7 @@
         if (code && !token) {
             document.getElementById("userInfo").style.display = "block";
             document.getElementById("userInfo").innerHTML = "Exchanging code for token...";
-            
+
             // Send code to backend to get token
             fetch("/login", {
                 method: "POST",
@@ -99,33 +246,36 @@
                 },
                 body: JSON.stringify({ code: code })
             })
-            .then(response => {
-                if (!response.ok) {
-                    throw new Error("Login failed (Backend returned " + response.status + ")");
-                }
-                return response.json();
-            })
-            .then(data => {
-                // Save token in cookie
-                setCookie("access_token", data.access_token, 1); // Save for 1 day
-                
-                // Clear URL parameters
-                window.history.replaceState({}, document.title, REDIRECT_URI);
-                
-                // Update UI
-                document.getElementById("loginSection").style.display = "none";
-                document.getElementById("loggedInSection").style.display = "block";
-                document.getElementById("userInfo").innerHTML = '<span class="success">Token obtained successfully!</span>';
-            })
-            .catch(error => {
-                document.getElementById("userInfo").innerHTML = `<span class="error">${error.message}</span>`;
-            });
+                .then(response => {
+                    if (!response.ok) {
+                        throw new Error("Login failed (Backend returned " + response.status + ")");
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    // Save token in cookie
+                    setCookie("access_token", data.access_token, 1); // Save for 1 day
+
+                    // Clear URL parameters
+                    window.history.replaceState({}, document.title, REDIRECT_URI);
+
+                    // Update UI
+                    document.getElementById("loginSection").style.display = "none";
+                    document.getElementById("loggedInSection").style.display = "block";
+                    document.getElementById("userInfo").innerHTML = '<span class="success">Token obtained successfully! Reloading...</span>';
+                    
+                    // Reload to initialize websocket and protobuf
+                    setTimeout(() => window.location.reload(), 1000);
+                })
+                .catch(error => {
+                    document.getElementById("userInfo").innerHTML = `<span class="error">${error.message}</span>`;
+                });
         }
 
         // 4. Handle Get User Info (/user-info)
         document.getElementById("getUserInfoBtn").addEventListener("click", () => {
             const currentToken = getCookie("access_token");
-            
+
             if (!currentToken) {
                 alert("No token found. Please log in.");
                 return;
@@ -140,22 +290,23 @@
                     "Authorization": "Bearer " + currentToken
                 }
             })
-            .then(response => {
-                if (response.status === 401) {
-                    throw new Error("Unauthorized: Token is invalid or expired.");
-                }
-                if (!response.ok) {
-                    throw new Error("Error fetching user info (Status: " + response.status + ")");
-                }
-                return response.json();
-            })
-            .then(data => {
-                document.getElementById("userInfo").innerHTML = `<pre>${JSON.stringify(data, null, 2)}</pre>`;
-            })
-            .catch(error => {
-                document.getElementById("userInfo").innerHTML = `<span class="error">${error.message}</span>`;
-            });
+                .then(response => {
+                    if (response.status === 401) {
+                        throw new Error("Unauthorized: Token is invalid or expired.");
+                    }
+                    if (!response.ok) {
+                        throw new Error("Error fetching user info (Status: " + response.status + ")");
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    document.getElementById("userInfo").innerHTML = `<pre>${JSON.stringify(data, null, 2)}</pre>`;
+                })
+                .catch(error => {
+                    document.getElementById("userInfo").innerHTML = `<span class="error">${error.message}</span>`;
+                });
         });
     </script>
 </body>
+
 </html>
